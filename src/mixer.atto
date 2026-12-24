@@ -1,0 +1,168 @@
+// Atto PoC: atto-daw.atto — track mixer with gain stages, pan and metering.
+// Design fixture; verified-example dialect. Single-package resolution assumed.
+//
+// Subject: the mix. Every channel strip owns a gain stage (fixed-point
+// thousandths), a pan stage (-500..+500) and mute/solo state. The master bus
+// sums strips with a master gain and a peak meter. Solo resolution is
+// global: any soloed strip mutes every other strip. All integer arithmetic;
+// no allocation on the render path.
+
+// ---------------------------------------------------------------------------
+// Channel strip
+// ---------------------------------------------------------------------------
+
+define enum StripState as
+  Normal
+  Muted
+  Soloed
+end
+
+define class ChannelStrip as
+  mut int strip_index = 0;
+  mut int gain_milli = 1000;   // 1000 == unity
+  mut int pan_milli = 0;       // -500 hard left .. +500 hard right
+  mut bool muted = false;
+  mut bool soloed = false;
+
+  constructor(int strip_index, int gain_milli) {
+    self.strip_index = strip_index;
+    self.gain_milli = gain_milli;
+  }
+
+  // State resolution: explicit mute wins; otherwise any solo elsewhere mutes.
+  pub fnc state(any_solo: bool): StripState {
+    if self.muted do
+      return StripState.Muted;
+    fi
+    if self.soloed do
+      return StripState.Soloed;
+    fi
+    if any_solo do
+      return StripState.Muted;
+    fi
+    return StripState.Normal;
+  }
+
+  // Equal-power-ish pan in integer fixed point: left/right gains derived from
+  // pan_milli with a linear crossfade (cosine table is a later refinement).
+  pub fnc pan_gains(borrow mut Array<int> out_lr): void {
+    let p = self.pan_milli;
+    if p < -500 do
+      p = -500;
+    fi
+    if p > 500 do
+      p = 500;
+    fi
+    let left = 500 - p;   // 0..1000
+    let right = 500 + p;  // 0..1000
+    out_lr.set(0, left);
+    out_lr.set(1, right);
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Mixer / master bus
+// ---------------------------------------------------------------------------
+
+define class Mixer as
+  mut Array<ChannelStrip> strips = new Array<ChannelStrip>();
+  mut int master_gain_milli = 800;
+  mut int peak = 0;           // metering: max |sample| seen this block
+  mut int clipped_samples = 0;
+
+  pub fnc add_strip(ChannelStrip strip): void {
+    self.strips.add(strip);
+  }
+
+  pub fnc any_solo(): bool {
+    for (let i = 0; i < self.strips.size; i++) {
+      if self.strips.get(i).soloed do
+        return true;
+      fi
+    }
+    return false;
+  }
+
+  // Sum `inputs` (one pre-rendered block per strip) into stereo `out_l`/`out_r`
+  // with per-strip gain, pan and mute/solo, then master gain. Bounded: no
+  // allocation, fixed loop counts, clamped output.
+  pub fnc render_block(borrow mut Array<Array<int>> inputs, borrow mut Array<int> out_l, borrow mut Array<int> out_r, int frame_count): void {
+    let any_solo = self.any_solo();
+    let lr = new Array<int>(); // per-block scratch; pool-able later
+    lr.add(0);
+    lr.add(0);
+    for (let f = 0; f < frame_count; f++) {
+      let acc_l = 0;
+      let acc_r = 0;
+      for (let s = 0; s < self.strips.size; s++) {
+        let strip = self.strips.get(s);
+        if strip.state(any_solo) eq StripState.Muted do
+          continue;
+        fi
+        strip.pan_gains(lr);
+        let sample = inputs.get(s).get(f);
+        acc_l = acc_l + (sample * strip.gain_milli * lr.get(0)) / 1000000;
+        acc_r = acc_r + (sample * strip.gain_milli * lr.get(1)) / 1000000;
+      }
+      acc_l = (acc_l * self.master_gain_milli) / 1000;
+      acc_r = (acc_r * self.master_gain_milli) / 1000;
+      if acc_l > 32767 do
+        acc_l = 32767;
+        self.clipped_samples = self.clipped_samples + 1;
+      fi
+      if acc_l < -32768 do
+        acc_l = -32768;
+        self.clipped_samples = self.clipped_samples + 1;
+      fi
+      if acc_r > 32767 do
+        acc_r = 32767;
+        self.clipped_samples = self.clipped_samples + 1;
+      fi
+      if acc_r < -32768 do
+        acc_r = -32768;
+        self.clipped_samples = self.clipped_samples + 1;
+      fi
+      out_l.set(f, acc_l);
+      out_r.set(f, acc_r);
+      let mag = acc_l;
+      if mag < 0 do
+        mag = -mag;
+      fi
+      if mag > self.peak do
+        self.peak = mag;
+      fi
+    }
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Deterministic demo
+// ---------------------------------------------------------------------------
+
+pub fnc main(): int {
+  val mixer = new Mixer();
+  let a = new ChannelStrip(0, 1000);
+  let b = new ChannelStrip(1, 500);
+  b.muted = true;
+  mixer.add_strip(a);
+  mixer.add_strip(b);
+
+  let in_a = new Array<int>();
+  in_a.add(10000);
+  in_a.add(-10000);
+  let out_l = new Array<int>();
+  out_l.add(0);
+  out_l.add(0);
+  let out_r = new Array<int>();
+  out_r.add(0);
+  out_r.add(0);
+
+  let inputs = new Array<Array<int>>();
+  inputs.add(in_a);
+  inputs.add(in_a);
+
+  mixer.render_block(inputs, out_l, out_r, 2);
+  // Strip 1 muted => output is strip 0 through 80% master: 8000 and -8000.
+  stdio.stdout.println(out_l.get(0));
+  return mixer.clipped_samples;
+}

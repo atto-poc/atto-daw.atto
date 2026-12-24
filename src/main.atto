@@ -1,0 +1,114 @@
+// Atto PoC: atto-daw.atto — session driver: wires graph + transport + mixer
+// and runs a deterministic offline mix under simulated deadline pressure.
+// Design fixture; verified-example dialect. Same-package resolution is
+// assumed across src/*.atto (import syntax pending resolver conformance);
+// the manifest entrypoint remains tests/scenarios/hello.atto.
+//
+// Subject: the end-to-end path the PoC exists to prove —
+//   SineSource -> GainNode -> DelayNode -> MixBus -> Mixer -> AudioCallback.
+// Two synthetic tracks, one muted at the strip; 8 blocks of 128 frames at
+// 48 kHz; a fixed jitter pattern drives the deadline ledger. All scratch is
+// pre-sized once and reused in place, so the render loop allocates nothing.
+
+pub fnc main(): int {
+  // --- Session layout ------------------------------------------------------
+  val transport = new Transport();
+  transport.start();
+
+  let lead = new TrackLayout(0);
+  lead.add_clip(new Clip(0, 0, 0, 4096, 1));   // 440 Hz sine source
+  let bass = new TrackLayout(1);
+  bass.add_clip(new Clip(1, 1, 0, 4096, 2));   // 220 Hz sine source
+  bass.muted = true;
+  transport.tracks.add(lead);
+  transport.tracks.add(bass);
+
+  // --- Graph ---------------------------------------------------------------
+  let lead_src = new SineSource(1, 440, 32767);
+  let bass_src = new SineSource(2, 220, 32767);
+  let lead_gain = new GainNode(3, 900);        // slight trim
+  let echo = new DelayNode(4, 512, 300);       // 30% feedback, 50% wet
+  let bus = new MixBus(2);
+
+  // --- Mixer ---------------------------------------------------------------
+  let mixer = new Mixer();
+  let strip_a = new ChannelStrip(0, 1000);
+  let strip_b = new ChannelStrip(1, 700);
+  strip_b.muted = true;
+  mixer.add_strip(strip_a);
+  mixer.add_strip(strip_b);
+
+  // --- Bounded callback path ----------------------------------------------
+  let pool = new BufferPool(4, 128);
+  let cb = new AudioCallback(128, 128, UnderrunPolicy.HoldLast);
+
+  // --- Pre-sized scratch (allocated once, reused every block) --------------
+  let block_a = new Array<int>();
+  let block_b = new Array<int>();
+  let mixed = new Array<int>();
+  let out_l = new Array<int>();
+  let out_r = new Array<int>();
+  for (let i = 0; i < 128; i++) {
+    block_a.add(0);
+    block_b.add(0);
+    mixed.add(0);
+    out_l.add(0);
+    out_r.add(0);
+  }
+
+  // Fixed wiring: bus sums the two rendered tracks; the mixer takes the bus
+  // sum as strip 0 and the raw bass as strip 1 (strip 1 is muted).
+  let bus_inputs = new Array<Array<int>>();
+  bus_inputs.add(block_a);
+  bus_inputs.add(block_b);
+  let strip_inputs = new Array<Array<int>>();
+  strip_inputs.add(mixed);
+  strip_inputs.add(block_b);
+
+  // Fixed jitter pattern: frames produced per block (full, short, miss).
+  let pattern = new Array<int>();
+  pattern.add(128);
+  pattern.add(96);
+  pattern.add(40);
+
+  for (let block = 0; block < 8; block++) {
+    transport.advance(128);
+
+    // Render sources, then the lead chain in place (gain, echo).
+    lead_src.render(block_a, 128, 48000);
+    lead_gain.render(block_a, 128, 48000);
+    echo.render(block_a, 128, 48000);
+    bass_src.render(block_b, 128, 48000);
+
+    // Bus sum -> mono, then the mixer strips -> stereo, then the bounded
+    // callback records the deadline outcome for the block.
+    bus.mix(bus_inputs, mixed, 128);
+    mixer.render_block(strip_inputs, out_l, out_r, 128);
+    cb.run(pool, pattern.get(block % 3));
+  }
+
+  transport.stop();
+
+  // --- Report (deterministic; no wall clock anywhere) ----------------------
+  stdio.stdout.println("session position ticks:");
+  stdio.stdout.println(transport.position_ticks);
+  stdio.stdout.println("blocks on time:");
+  stdio.stdout.println(cb.ledger.on_time);
+  stdio.stdout.println("blocks late:");
+  stdio.stdout.println(cb.ledger.late);
+  stdio.stdout.println("blocks missed:");
+  stdio.stdout.println(cb.ledger.misses);
+  stdio.stdout.println("worst overrun frames:");
+  stdio.stdout.println(cb.ledger.worst_overrun);
+  stdio.stdout.println("peak sample:");
+  stdio.stdout.println(mixer.peak);
+  stdio.stdout.println("clipped samples:");
+  stdio.stdout.println(mixer.clipped_samples);
+
+  // Exit code: 0 when the session behaved as designed. Over 8 blocks the
+  // 3-period jitter pattern yields exactly 2 misses (blocks 2 and 5).
+  if cb.ledger.misses == 2 do
+    return 0;
+  fi
+  return 1;
+}

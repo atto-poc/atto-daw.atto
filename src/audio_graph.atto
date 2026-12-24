@@ -1,0 +1,300 @@
+// Atto PoC: atto-daw.atto — audio node graph: sources, gain, mix, delay.
+// Design fixture; verified-example dialect. Single-package resolution is
+// assumed (see .atto.pkg.toml `source.roots`); cross-file import syntax for
+// plain classes is pending resolver conformance.
+//
+// Subject: the render graph. Every node renders a fixed-size block of int16
+// samples into caller-provided buffers — the callback path allocates nothing
+// and blocks on nothing. Sine sources use an integer parabolic oscillator so
+// the whole graph is deterministic and fixture-comparable.
+
+// ---------------------------------------------------------------------------
+// Node contract
+// ---------------------------------------------------------------------------
+
+// An interface requires signatures without supplying method bodies.
+define pub interface AudioNode as
+  render(borrow mut Array<int> block, int frame_count, int sample_rate);
+  node_id(): int;
+end
+
+// ---------------------------------------------------------------------------
+// Integer sine oscillator (no float type needed)
+// ---------------------------------------------------------------------------
+
+// Quarter-period parabolic sine: phase 0..4095 spans exactly one cycle,
+// output -32767..32767. Exact anchors: sine(0) == 0, sine(1024) == 32767,
+// sine(2048) == 0, sine(3072) == -32767, and sine(4096) == 0. Half-wave
+// antisymmetry sine(p + 2048) == -sine(p) and odd symmetry sine(-p) ==
+// -sine(p) hold exactly. Two-stage division keeps every intermediate
+// within i32 range (max 32767 * 1024).
+fnc sine_sample(int phase): int {
+  let p = phase % 4096;
+  if p < 0 do
+    p = p + 4096;
+  fi
+  let neg = false;
+  if p >= 2048 do
+    p = p - 2048;
+    neg = true;
+  fi
+  // ad is the distance from the crest at p == 1024, in 0..1024.
+  let ad = 0;
+  if p <= 1024 do
+    ad = 1024 - p;
+  else
+    ad = p - 1024;
+  fi
+  // Parabolic drop from the crest, 32767 * (ad/1024)^2, split into two
+  // divisions so no intermediate exceeds 32767 * 1024.
+  let scaled = (32767 * ad) / 1024;
+  let drop = (scaled * ad) / 1024;
+  let v = 32767 - drop;
+  if neg do
+    return -v;
+  fi
+  return v;
+}
+
+// ---------------------------------------------------------------------------
+// Source node
+// ---------------------------------------------------------------------------
+
+define class SineSource implements AudioNode as
+  mut int node_id_val = 0;
+  mut int frequency_hz = 440;
+  mut int amplitude = 32767;
+  mut int phase = 0;
+  mut int sample_rate = 48000;
+
+  constructor(int node_id, int frequency_hz, int amplitude) {
+    self.node_id_val = node_id;
+    self.frequency_hz = frequency_hz;
+    self.amplitude = amplitude;
+  }
+
+  pub fnc render(borrow mut Array<int> block, int frame_count, int sample_rate): void {
+    // Phase advance per frame = hz * 4096 / sample_rate: integer division
+    // plus a carried remainder (Bresenham-style) so the total advance over
+    // sample_rate frames is exact and long runs do not drift.
+    self.sample_rate = sample_rate;
+    let step_num = self.frequency_hz * 4096;
+    let step = step_num / sample_rate;
+    let step_rem = step_num % sample_rate;
+    let carry = 0;
+    for (let i = 0; i < frame_count; i++) {
+      let adv = step;
+      carry = carry + step_rem;
+      if carry >= sample_rate do
+        carry = carry - sample_rate;
+        adv = adv + 1;
+      fi
+      self.phase = (self.phase + adv) % 4096;
+      block.set(i, (sine_sample(self.phase) * self.amplitude) / 32767);
+    }
+  }
+
+  pub fnc node_id(): int {
+    return self.node_id_val;
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Effect nodes
+// ---------------------------------------------------------------------------
+
+// Linear gain with mute. Gain is fixed-point thousandths (1000 == unity).
+define class GainNode implements AudioNode as
+  mut int node_id_val = 0;
+  mut int gain_milli = 1000;
+  mut bool muted = false;
+
+  constructor(int node_id, int gain_milli) {
+    self.node_id_val = node_id;
+    self.gain_milli = gain_milli;
+  }
+
+  pub fnc render(borrow mut Array<int> block, int frame_count, int sample_rate): void {
+    if self.muted do
+      for (let i = 0; i < frame_count; i++) {
+        block.set(i, 0);
+      }
+      return;
+    fi
+    for (let i = 0; i < frame_count; i++) {
+      let s = (block.get(i) * self.gain_milli) / 1000;
+      if s > 32767 do
+        s = 32767;
+      fi
+      if s < -32768 do
+        s = -32768;
+      fi
+      block.set(i, s);
+    }
+  }
+
+  pub fnc node_id(): int {
+    return self.node_id_val;
+  }
+
+  // db is integer dB (no float type needed for the PoC table).
+  pub static fnc db_to_milli(int db): int {
+    // Approximate 10^(db/20) * 1000 without a float runtime: table plus
+    // linear interpolation. Table entries at 0, -3, -6, -12, -24, -48 dB.
+    let table = new Array<int>();
+    table.add(1000);
+    table.add(708);
+    table.add(501);
+    table.add(251);
+    table.add(63);
+    table.add(4);
+    let points = new Array<int>();
+    points.add(0);
+    points.add(-3);
+    points.add(-6);
+    points.add(-12);
+    points.add(-24);
+    points.add(-48);
+    if db >= 0 do
+      return 1000;
+    fi
+    if db <= -48 do
+      return 4;
+    fi
+    // Find bracketing segment and interpolate on db.
+    for (let i = 0; i < points.size - 1; i++) {
+      let hi_db = points.get(i);
+      let lo_db = points.get(i + 1);
+      if db <= hi_db && db > lo_db do
+        let span = hi_db - lo_db;
+        let frac_num = (hi_db - db) * 1000;
+        let hi_val = table.get(i);
+        let lo_val = table.get(i + 1);
+        return lo_val + ((hi_val - lo_val) * frac_num) / (span * 1000);
+      fi
+    }
+    return 1000;
+  }
+end
+
+// Fixed-capacity delay line: circular int buffer, render never allocates.
+define class DelayNode implements AudioNode as
+  mut int node_id_val = 0;
+  mut Array<int> line = new Array<int>();
+  mut int capacity = 0;
+  mut int write_index = 0;
+  mut int read_index = 0;
+  mut int feedback_milli = 0;
+  mut int mix_milli = 500;
+
+  constructor(int node_id, int capacity, int feedback_milli) {
+    self.node_id_val = node_id;
+    self.capacity = capacity;
+    self.feedback_milli = feedback_milli;
+    for (let i = 0; i < capacity; i++) {
+      self.line.add(0);
+    }
+    self.write_index = 0;
+    self.read_index = capacity / 2; // half-rate default read offset
+  }
+
+  pub fnc render(borrow mut Array<int> block, int frame_count, int sample_rate): void {
+    for (let i = 0; i < frame_count; i++) {
+      let dry = block.get(i);
+      let wet = self.line.get(self.read_index);
+      let mixed = (dry * (1000 - self.mix_milli) + wet * self.mix_milli) / 1000;
+      let fed = dry + (wet * self.feedback_milli) / 1000;
+      if fed > 32767 do
+        fed = 32767;
+      fi
+      if fed < -32768 do
+        fed = -32768;
+      fi
+      self.line.set(self.write_index, fed);
+      block.set(i, mixed);
+      self.write_index = (self.write_index + 1) % self.capacity;
+      self.read_index = (self.read_index + 1) % self.capacity;
+    }
+  }
+
+  pub fnc node_id(): int {
+    return self.node_id_val;
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Mix bus: sums a fixed set of rendered inputs
+// ---------------------------------------------------------------------------
+
+// Sum-of-inputs bus. Inputs are pre-rendered blocks owned by the caller; the
+// bus writes the sum into `out` with clamping. Ownership stays with the graph
+// driver — the bus borrows.
+define class MixBus as
+  mut int input_count = 0;
+
+  constructor(int input_count) {
+    self.input_count = input_count;
+  }
+
+  pub fnc mix(borrow mut Array<Array<int>> inputs, borrow mut Array<int> out, int frame_count): void {
+    for (let f = 0; f < frame_count; f++) {
+      let acc = 0;
+      for (let c = 0; c < self.input_count; c++) {
+        acc = acc + inputs.get(c).get(f);
+      }
+      if acc > 32767 do
+        acc = 32767;
+      fi
+      if acc < -32768 do
+        acc = -32768;
+      fi
+      out.set(f, acc);
+    }
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Bounded buffer pool for the callback path
+// ---------------------------------------------------------------------------
+
+// Pre-allocated scratch blocks. Acquire/release are O(1) and allocation-free;
+// an exhausted pool is a deadline event, handled by policy in src/callback.atto.
+define class BufferPool as
+  const int max_blocks = 0;
+  mut Array<Array<int>> slots = new Array<Array<int>>();
+  mut int free_top = 0;
+  mut int acquire_calls = 0;
+  mut int exhausted_calls = 0;
+
+  constructor(int max_blocks, int block_frames) {
+    self.max_blocks = max_blocks;
+    for (let i = 0; i < max_blocks; i++) {
+      let slot = new Array<int>();
+      for (let f = 0; f < block_frames; f++) {
+        slot.add(0);
+      }
+      self.slots.add(slot);
+    }
+    self.free_top = max_blocks;
+  }
+
+  pub fnc try_acquire(borrow mut Array<int> out): bool {
+    self.acquire_calls = self.acquire_calls + 1;
+    if self.free_top == 0 do
+      self.exhausted_calls = self.exhausted_calls + 1;
+      return false;
+    fi
+    self.free_top = self.free_top - 1;
+    out = self.slots.get(self.free_top);
+    return true;
+  }
+
+  pub fnc release(borrow mut Array<int> block): void {
+    self.slots.set(self.free_top, block);
+    self.free_top = self.free_top + 1;
+  }
+
+  pub fnc in_flight(): int {
+    return self.max_blocks - self.free_top;
+  }
+end
