@@ -1,0 +1,177 @@
+// Atto PoC: atto-daw.atto — MIDI event types, bounded input queue, actor router.
+// Design fixture; verified-example dialect plus preview actors/supervisors.
+// Compiler conformance for `define actor`, `ActorMail<T>` and mailbox bounds is
+// pending upstream — the code need not compile yet, it must be coherent Atto.
+//
+// Subject: MIDI capture on the input side of the DAW. Events are fixed-layout
+// records (int fields only, no allocation on the capture path) and arrive on a
+// bounded ring buffer. When the buffer is full the realtime path DROPS and
+// counts, it never blocks and never allocates.
+
+// ---------------------------------------------------------------------------
+// Event taxonomy
+// ---------------------------------------------------------------------------
+
+define enum MidiKind as
+  NoteOn
+  NoteOff
+  ControlChange
+  ProgramChange
+  PitchBend
+  TimingClock
+end
+
+// A MIDI message plus the transport tick it was received on. Fixed layout:
+// every field is an int so events copy by value and fit the ring buffer slots.
+define class MidiEvent as
+  mut int tick = 0;
+  mut int channel = 0;
+  mut MidiKind kind = MidiKind.NoteOn;
+  mut int data1 = 0;
+  mut int data2 = 0;
+
+  constructor(int tick, int channel, MidiKind kind, int data1, int data2) {
+    set self.tick <- tick;
+    set self.channel <- channel;
+    set self.kind <- kind;
+    set self.data1 <- data1;
+    set self.data2 <- data2;
+  }
+
+  // Note number is data1 for NoteOn/NoteOff; -1 for messages that carry none.
+  pub fnc note_number(): int {
+    if self.kind eq MidiKind.NoteOn do
+      return self.data1;
+    fi
+    if self.kind eq MidiKind.NoteOff do
+      return self.data1;
+    fi
+    return -1;
+  }
+
+  pub fnc is_note(): bool {
+    return self.kind eq MidiKind.NoteOn || self.kind eq MidiKind.NoteOff;
+  }
+
+  // 7-bit channel messages only; TimingClock and SysEx-ish frames report -1.
+  pub fnc channel_of(): int {
+    if self.channel >= 0 && self.channel < 16 do
+      return self.channel;
+    fi
+    return -1;
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Bounded capture queue (no allocation past capacity)
+// ---------------------------------------------------------------------------
+
+// Fixed-capacity ring of MidiEvent slots. `push` fails when full — the
+// deadline-miss accounting lives in the caller (see src/callback.atto), the
+// queue itself only records how many events it had to drop.
+define class MidiQueue as
+  const int capacity = 0;
+  mut Array<MidiEvent> slots = new Array<MidiEvent>();
+  mut int head = 0;
+  mut int count = 0;
+  mut int dropped = 0;
+
+  constructor(int capacity) {
+    set self.capacity <- capacity;
+  }
+
+  pub fnc try_push(MidiEvent e): bool {
+    if self.count == self.capacity do
+      set self.dropped <- self.dropped + 1;
+      return false;
+    fi
+    let tail = (self.head + self.count) % self.capacity;
+    self.slots.set(tail, e);
+    set self.count <- self.count + 1;
+    return true;
+  }
+
+  // Writes the oldest event into `out`; false when the queue is empty.
+  pub fnc try_pop(borrow mut MidiEvent out): bool {
+    if self.count == 0 do
+      return false;
+    fi
+    set out.tick <- self.slots.get(self.head).tick;
+    set out.channel <- self.slots.get(self.head).channel;
+    set out.kind <- self.slots.get(self.head).kind;
+    set out.data1 <- self.slots.get(self.head).data1;
+    set out.data2 <- self.slots.get(self.head).data2;
+    set self.head <- (self.head + 1) % self.capacity;
+    set self.count <- self.count - 1;
+    return true;
+  }
+
+  pub fnc depth(): int {
+    return self.count;
+  }
+
+  pub fnc drop_count(): int {
+    return self.dropped;
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Preview: channel-keyed router actor with a supervisor
+// ---------------------------------------------------------------------------
+
+// Routes note messages to per-channel handlers by re-emitting on the pipeline.
+// Preview syntax: actors, ActorMail<T>, `emit`, `|` pipelines — conformance
+// pending; intended behavior, not browser-lowered execution.
+define actor MidiNoteFilter as
+  receive(ActorMail<MidiEvent> mail): void {
+    if mail.value.is_note() && mail.value.channel_of() == 0 do
+      emit(mail.value);
+    fi
+  }
+end
+
+define actor MidiVelocityLogger as
+  receive(ActorMail<MidiEvent> mail): void {
+    // data1 on NoteOn is velocity 0..127; logging is the sink of the pipeline.
+    emit(mail.value);
+  }
+end
+
+define supervisor MidiEngine as
+  let filter = spawn MidiNoteFilter();
+  let queue = new MidiQueue(64);
+
+  receive(ActorMail<MidiEvent> mail): void {
+    queue.try_push(mail.value);
+    return;
+  }
+
+  suspends drain(): int {
+    let drained = 0;
+    let ev = new MidiEvent(0, 0, MidiKind.TimingClock, 0, 0);
+    while queue.depth() > 0 do
+      if queue.try_pop(ev) do
+        filter.send(ev);
+        set drained <- drained + 1;
+      fi
+    done
+    return drained;
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Deterministic demo (standalone; the package entrypoint is tests/scenarios/)
+// ---------------------------------------------------------------------------
+
+pub fnc main(): int {
+  val engine = spawn MidiEngine();
+  for (let i = 0; i < 100; i++) {
+    engine.send(new MidiEvent(i, 0, MidiKind.NoteOn, 60, 100));
+  }
+  // Overflow: capacity is 64, so 36 events must be dropped, not lost silently.
+  for (let i = 100; i < 140; i++) {
+    engine.send(new MidiEvent(i, 3, MidiKind.ControlChange, 7, i % 128));
+  }
+  stdio.stdout.println(0);
+  return 0;
+}

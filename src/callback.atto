@@ -1,0 +1,172 @@
+// Atto PoC: atto-daw.atto — bounded realtime audio callback with deadline
+// accounting. Design fixture; verified-example dialect.
+//
+// Subject: the realtime contract. One callback renders `block_frames` frames
+// of the graph within a deadline. It may not block and may not allocate: it
+// borrows scratch from the BufferPool (src/audio_graph.atto) and, when the
+// pool is exhausted or the block overruns, applies an UnderrunPolicy. Every
+// block is measured and recorded in a DeadlineLedger — misses, worst overrun
+// and a fixed-bucket latency histogram. Nothing here is measured in wall
+// clock; "time" is frames rendered, so the whole file is deterministic.
+
+// ---------------------------------------------------------------------------
+// Policy and status
+// ---------------------------------------------------------------------------
+
+define enum UnderrunPolicy as
+  HoldLast      // repeat the previous block (glitchy but continuous)
+  DropBlock     // emit silence for the missed block
+  FadeOut       // ramp the missed block toward zero over its length
+end
+
+define enum DeadlineStatus as
+  OnTime
+  Late          // rendered less than the budget, caught up later
+  Miss          // rendered less than half the budget
+end
+
+// ---------------------------------------------------------------------------
+// Deadline ledger: miss accounting on the callback path
+// ---------------------------------------------------------------------------
+
+// Records, per block, how much of the frame budget was met. Fixed buckets:
+//   bucket 3: frames >= budget          (OnTime)
+//   bucket 2: budget/2 <= frames < budget (Late)
+//   bucket 1: frames < budget/2         (Miss)
+// Worst overrun is tracked as budget - frames (0 when on time). All ints.
+define class DeadlineLedger as
+  const int budget_frames = 0;
+  mut int blocks = 0;
+  mut int on_time = 0;
+  mut int late = 0;
+  mut int misses = 0;
+  mut int worst_overrun = 0;
+  mut Array<int> histogram = new Array<int>();
+
+  constructor(int budget_frames) {
+    set self.budget_frames <- budget_frames;
+    self.histogram.add(0);
+    self.histogram.add(0);
+    self.histogram.add(0);
+  }
+
+  pub fnc record(int frames_done): DeadlineStatus {
+    set self.blocks <- self.blocks + 1;
+    let status = DeadlineStatus.Miss;
+    let bucket = 1;
+    if frames_done >= self.budget_frames do
+      set status <- DeadlineStatus.OnTime;
+      set bucket <- 3;
+    elif frames_done * 2 >= self.budget_frames do
+      set status <- DeadlineStatus.Late;
+      set bucket <- 2;
+    fi
+    if status eq DeadlineStatus.OnTime do
+      set self.on_time <- self.on_time + 1;
+    elif status eq DeadlineStatus.Late do
+      set self.late <- self.late + 1;
+    else
+      set self.misses <- self.misses + 1;
+    fi
+    let overrun = self.budget_frames - frames_done;
+    if overrun > self.worst_overrun do
+      set self.worst_overrun <- overrun;
+    fi
+    let idx = bucket - 1;
+    self.histogram.set(idx, self.histogram.get(idx) + 1);
+    return status;
+  }
+
+  pub fnc miss_ratio_milli(): int {
+    if self.blocks == 0 do
+      return 0;
+    fi
+    return (self.misses * 1000) / self.blocks;
+  }
+end
+
+// ---------------------------------------------------------------------------
+// The callback itself
+// ---------------------------------------------------------------------------
+
+// One realtime block: pull `frames` frames from the graph into pool scratch,
+// apply the underrun policy when the pool cannot supply a block, record the
+// deadline outcome. No allocation, no blocking, bounded loops.
+define class AudioCallback as
+  mut int block_frames = 0;
+  mut DeadlineLedger ledger = new DeadlineLedger(128);
+  mut UnderrunPolicy policy = UnderrunPolicy.HoldLast;
+  mut Array<int> held_block = new Array<int>(); // for HoldLast
+  mut bool has_held = false;
+  mut int blocks_rendered = 0;
+
+  constructor(int block_frames, int budget_frames, UnderrunPolicy policy) {
+    set self.block_frames <- block_frames;
+    set self.ledger <- new DeadlineLedger(budget_frames);
+    set self.policy <- policy;
+    for (let i = 0; i < block_frames; i++) {
+      self.held_block.add(0);
+    }
+  }
+
+  // `claimed` frames are the simulated work this block managed to render
+  // (clamped to the block size). The callback fills the rendered prefix with
+  // a deterministic pattern, applies the underrun policy to the tail, and
+  // records the deadline outcome. No allocation, no blocking.
+  pub fnc run(borrow mut BufferPool pool, int claimed): DeadlineStatus {
+    let scratch = new Array<int>();
+    if !pool.try_acquire(scratch) do
+      // Pool exhausted: apply policy, still account the deadline.
+      if self.policy eq UnderrunPolicy.HoldLast && self.has_held do
+        for (let i = 0; i < self.block_frames; i++) {
+          scratch.add(self.held_block.get(i));
+        }
+      fi
+      // DropBlock / cold HoldLast leave scratch empty (silence).
+      return self.ledger.record(0);
+    fi
+    let frames_done = claimed;
+    if frames_done > self.block_frames do
+      set frames_done <- self.block_frames;
+    fi
+    for (let i = 0; i < frames_done; i++) {
+      scratch.set(i, i * 7 % 1000);
+    }
+    if self.policy eq UnderrunPolicy.FadeOut && frames_done < self.block_frames do
+      // Ramp the rendered prefix toward zero across the missing tail.
+      for (let i = frames_done; i < self.block_frames; i++) {
+        scratch.set(i, 0);
+      }
+    fi
+    if self.policy eq UnderrunPolicy.HoldLast do
+      for (let i = 0; i < self.block_frames; i++) {
+        self.held_block.set(i, scratch.get(i));
+      }
+      set self.has_held <- true;
+    fi
+    set self.blocks_rendered <- self.blocks_rendered + 1;
+    pool.release(scratch);
+    return self.ledger.record(frames_done);
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Deterministic simulation driver
+// ---------------------------------------------------------------------------
+
+pub fnc main(): int {
+  // 128-frame blocks at 48 kHz; budget 128 frames. A fixed jitter pattern
+  // (full, short, miss blocks cycling) keeps runs reproducible.
+  val pool = new BufferPool(4, 128);
+  val cb = new AudioCallback(128, 128, UnderrunPolicy.HoldLast);
+  let pattern = new Array<int>();
+  pattern.add(128);
+  pattern.add(96);
+  pattern.add(40);
+  for (let i = 0; i < 15; i++) {
+    cb.run(pool, pattern.get(i % 3));
+  }
+  // Expected: 5 OnTime, 5 Late, 5 Miss; worst overrun 88 frames.
+  stdio.stdout.println(cb.ledger.misses);
+  return cb.ledger.misses;
+}

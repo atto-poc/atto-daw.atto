@@ -1,0 +1,194 @@
+// Atto PoC: atto-daw.atto — transport clock, timeline and clip scheduling.
+// Design fixture; verified-example dialect plus preview suspends/tasks.
+//
+// Subject: musical time. The transport owns BPM, transport state and the
+// playhead; the timeline maps ticks to samples and answers "which clip is
+// active at this tick". All arithmetic is integer: ticks are PPQ (pulses per
+// quarter note), samples derive from tick positions deterministically.
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+define enum TransportState as
+  Stopped
+  Playing
+  Paused
+  Recording
+end
+
+// ---------------------------------------------------------------------------
+// Timeline model
+// ---------------------------------------------------------------------------
+
+// A clip references a source node region of the session. start_tick and
+// length_ticks are in PPQ; offset_ticks is where into the source to read.
+define class Clip as
+  mut int clip_id = 0;
+  mut int track_index = 0;
+  mut int start_tick = 0;
+  mut int length_ticks = 0;
+  mut int source_node_id = 0;
+  mut int offset_ticks = 0;
+
+  constructor(int clip_id, int track_index, int start_tick, int length_ticks, int source_node_id) {
+    set self.clip_id <- clip_id;
+    set self.track_index <- track_index;
+    set self.start_tick <- start_tick;
+    set self.length_ticks <- length_ticks;
+    set self.source_node_id <- source_node_id;
+  }
+
+  pub fnc contains(tick: int): bool {
+    return tick >= self.start_tick && tick < self.start_tick + self.length_ticks;
+  }
+
+  pub fnc end_tick(): int {
+    return self.start_tick + self.length_ticks;
+  }
+end
+
+// A track groups clips and carries mixer parameters (see src/mixer.atto for
+// the gain stage itself). muted is editorial; solo resolution lives in the mixer.
+define class TrackLayout as
+  mut int track_index = 0;
+  mut Array<Clip> clips = new Array<Clip>();
+  mut bool muted = false;
+  mut int gain_milli = 1000;
+
+  constructor(int track_index) {
+    set self.track_index <- track_index;
+  }
+
+  pub fnc add_clip(Clip clip): void {
+    self.clips.add(clip);
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Transport
+// ---------------------------------------------------------------------------
+
+// The transport clock. bpm_milli is thousandths of BPM so 120.5 BPM is 120500.
+// position_ticks advances by ppq_per_second * elapsed; sample positions derive
+// from ticks so the audio callback and the UI agree on one clock.
+define class Transport as
+  const int ppq = 480;
+  mut int bpm_milli = 120000;
+  mut int sample_rate = 48000;
+  mut int position_ticks = 0;
+  mut TransportState state = TransportState.Stopped;
+  mut Array<TrackLayout> tracks = new Array<TrackLayout>();
+
+  pub fnc ppq_per_second(): int {
+    // ppq * bpm / 60, in thousandths to keep precision: (480 * bpm_milli) / 60000.
+    return (self.ppq * self.bpm_milli) / 60000;
+  }
+
+  pub fnc start(): void {
+    set self.state <- TransportState.Playing;
+  }
+
+  pub fnc stop(): void {
+    set self.state <- TransportState.Stopped;
+    set self.position_ticks <- 0;
+  }
+
+  pub fnc pause(): void {
+    if self.state eq TransportState.Playing do
+      set self.state <- TransportState.Paused;
+    fi
+  }
+
+  pub fnc record(): void {
+    set self.state <- TransportState.Recording;
+  }
+
+  pub fnc seek(int tick): void {
+    if tick >= 0 do
+      set self.position_ticks <- tick;
+    fi
+  }
+
+  // Advance by `ticks` while playing; a paused/stopped transport ignores it.
+  pub fnc advance(int ticks): void {
+    if self.state eq TransportState.Playing || self.state eq TransportState.Recording do
+      set self.position_ticks <- self.position_ticks + ticks;
+    fi
+  }
+
+  // Monotonic tick -> sample conversion, floored. Used by the render callback
+  // to know which source frames to pull for the current block.
+  pub fnc tick_to_sample(int tick): int {
+    if tick < 0 do
+      return 0;
+    fi
+    return (tick * self.sample_rate) / self.ppq_per_second();
+  }
+
+  pub fnc sample_to_tick(int sample): int {
+    if sample <= 0 do
+      return 0;
+    fi
+    return (sample * self.ppq_per_second()) / self.sample_rate;
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Clip scheduling
+// ---------------------------------------------------------------------------
+
+// Returns the index of the active clip on `track_index` at `tick`, or -1.
+// Deterministic: first match wins, clips are stored in track order.
+fnc active_clip_index(borrow mut TrackLayout track, int tick): int {
+  for (let i = 0; i < track.clips.size; i++) {
+    if track.clips.get(i).contains(tick) do
+      return i;
+    fi
+  }
+  return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Preview: transport clock actor (mailbox-driven tick source)
+// ---------------------------------------------------------------------------
+
+// Preview syntax: an actor owns the playhead; the audio thread sends "advance
+// by N" mail and never blocks. Conformance pending upstream.
+define actor ClockActor as
+  mut Transport inner = new Transport();
+
+  receive(ActorMail<int> mail): void {
+    self.inner.advance(mail.value);
+  }
+
+  receive(ActorMail<int> seek_mail): void {
+    // Second handler shape: distinct mail payloads per receiver method.
+    self.inner.seek(seek_mail.value);
+  }
+end
+
+// ---------------------------------------------------------------------------
+// Session fixture: build a two-track session and query it
+// ---------------------------------------------------------------------------
+
+pub fnc main(): int {
+  val transport = new Transport();
+  transport.start();
+
+  let lead = new TrackLayout(0);
+  lead.add_clip(new Clip(0, 0, 0, 1920, 1));     // 4 beats
+  lead.add_clip(new Clip(1, 0, 3840, 960, 2));   // 2 beats, gap after
+  let bass = new TrackLayout(1);
+  bass.add_clip(new Clip(2, 1, 960, 2880, 3));
+  set bass.muted <- true;
+
+  transport.tracks.add(lead);
+  transport.tracks.add(bass);
+
+  transport.advance(480); // one beat in
+  let idx = active_clip_index(transport.tracks.get(0), transport.position_ticks);
+  // idx == 0: the first lead clip covers tick 480.
+  stdio.stdout.println(idx);
+  return idx;
+}
