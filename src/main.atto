@@ -19,7 +19,7 @@ pub fnc main(): int {
   lead.add_clip(new Clip(0, 0, 0, 4096, 1));   // 440 Hz sine source
   let bass = new TrackLayout(1);
   bass.add_clip(new Clip(1, 1, 0, 4096, 2));   // 220 Hz sine source
-  bass.muted = true;
+  set bass.muted <- true;
   transport.tracks.add(lead);
   transport.tracks.add(bass);
 
@@ -34,7 +34,7 @@ pub fnc main(): int {
   let mixer = new Mixer();
   let strip_a = new ChannelStrip(0, 1000);
   let strip_b = new ChannelStrip(1, 700);
-  strip_b.muted = true;
+  set strip_b.muted <- true;
   mixer.add_strip(strip_a);
   mixer.add_strip(strip_b);
 

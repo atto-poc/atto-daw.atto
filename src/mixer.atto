@@ -25,8 +25,8 @@ define class ChannelStrip as
   mut bool soloed = false;
 
   constructor(int strip_index, int gain_milli) {
-    self.strip_index = strip_index;
-    self.gain_milli = gain_milli;
+    set self.strip_index <- strip_index;
+    set self.gain_milli <- gain_milli;
   }
 
   // State resolution: explicit mute wins; otherwise any solo elsewhere mutes.
@@ -48,10 +48,10 @@ define class ChannelStrip as
   pub fnc pan_gains(borrow mut Array<int> out_lr): void {
     let p = self.pan_milli;
     if p < -500 do
-      p = -500;
+      set p <- -500;
     fi
     if p > 500 do
-      p = 500;
+      set p <- 500;
     fi
     let left = 500 - p;   // 0..1000
     let right = 500 + p;  // 0..1000
@@ -101,35 +101,35 @@ define class Mixer as
         fi
         strip.pan_gains(lr);
         let sample = inputs.get(s).get(f);
-        acc_l = acc_l + (sample * strip.gain_milli * lr.get(0)) / 1000000;
-        acc_r = acc_r + (sample * strip.gain_milli * lr.get(1)) / 1000000;
+        set acc_l <- acc_l + (sample * strip.gain_milli * lr.get(0)) / 1000000;
+        set acc_r <- acc_r + (sample * strip.gain_milli * lr.get(1)) / 1000000;
       }
-      acc_l = (acc_l * self.master_gain_milli) / 1000;
-      acc_r = (acc_r * self.master_gain_milli) / 1000;
+      set acc_l <- (acc_l * self.master_gain_milli) / 1000;
+      set acc_r <- (acc_r * self.master_gain_milli) / 1000;
       if acc_l > 32767 do
-        acc_l = 32767;
-        self.clipped_samples = self.clipped_samples + 1;
+        set acc_l <- 32767;
+        set self.clipped_samples <- self.clipped_samples + 1;
       fi
       if acc_l < -32768 do
-        acc_l = -32768;
-        self.clipped_samples = self.clipped_samples + 1;
+        set acc_l <- -32768;
+        set self.clipped_samples <- self.clipped_samples + 1;
       fi
       if acc_r > 32767 do
-        acc_r = 32767;
-        self.clipped_samples = self.clipped_samples + 1;
+        set acc_r <- 32767;
+        set self.clipped_samples <- self.clipped_samples + 1;
       fi
       if acc_r < -32768 do
-        acc_r = -32768;
-        self.clipped_samples = self.clipped_samples + 1;
+        set acc_r <- -32768;
+        set self.clipped_samples <- self.clipped_samples + 1;
       fi
       out_l.set(f, acc_l);
       out_r.set(f, acc_r);
       let mag = acc_l;
       if mag < 0 do
-        mag = -mag;
+        set mag <- -mag;
       fi
       if mag > self.peak do
-        self.peak = mag;
+        set self.peak <- mag;
       fi
     }
   }
@@ -143,7 +143,7 @@ pub fnc main(): int {
   val mixer = new Mixer();
   let a = new ChannelStrip(0, 1000);
   let b = new ChannelStrip(1, 500);
-  b.muted = true;
+  set b.muted <- true;
   mixer.add_strip(a);
   mixer.add_strip(b);
 

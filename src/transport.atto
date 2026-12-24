@@ -32,11 +32,11 @@ define class Clip as
   mut int offset_ticks = 0;
 
   constructor(int clip_id, int track_index, int start_tick, int length_ticks, int source_node_id) {
-    self.clip_id = clip_id;
-    self.track_index = track_index;
-    self.start_tick = start_tick;
-    self.length_ticks = length_ticks;
-    self.source_node_id = source_node_id;
+    set self.clip_id <- clip_id;
+    set self.track_index <- track_index;
+    set self.start_tick <- start_tick;
+    set self.length_ticks <- length_ticks;
+    set self.source_node_id <- source_node_id;
   }
 
   pub fnc contains(tick: int): bool {
@@ -57,7 +57,7 @@ define class TrackLayout as
   mut int gain_milli = 1000;
 
   constructor(int track_index) {
-    self.track_index = track_index;
+    set self.track_index <- track_index;
   }
 
   pub fnc add_clip(Clip clip): void {
@@ -86,34 +86,34 @@ define class Transport as
   }
 
   pub fnc start(): void {
-    self.state = TransportState.Playing;
+    set self.state <- TransportState.Playing;
   }
 
   pub fnc stop(): void {
-    self.state = TransportState.Stopped;
-    self.position_ticks = 0;
+    set self.state <- TransportState.Stopped;
+    set self.position_ticks <- 0;
   }
 
   pub fnc pause(): void {
-    if self.state eq TransportState.Playing then
-      self.state = TransportState.Paused;
+    if self.state eq TransportState.Playing do
+      set self.state <- TransportState.Paused;
     fi
   }
 
   pub fnc record(): void {
-    self.state = TransportState.Recording;
+    set self.state <- TransportState.Recording;
   }
 
   pub fnc seek(int tick): void {
     if tick >= 0 do
-      self.position_ticks = tick;
+      set self.position_ticks <- tick;
     fi
   }
 
   // Advance by `ticks` while playing; a paused/stopped transport ignores it.
   pub fnc advance(int ticks): void {
     if self.state eq TransportState.Playing || self.state eq TransportState.Recording do
-      self.position_ticks = self.position_ticks + ticks;
+      set self.position_ticks <- self.position_ticks + ticks;
     fi
   }
 
@@ -181,7 +181,7 @@ pub fnc main(): int {
   lead.add_clip(new Clip(1, 0, 3840, 960, 2));   // 2 beats, gap after
   let bass = new TrackLayout(1);
   bass.add_clip(new Clip(2, 1, 960, 2880, 3));
-  bass.muted = true;
+  set bass.muted <- true;
 
   transport.tracks.add(lead);
   transport.tracks.add(bass);

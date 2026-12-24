@@ -44,33 +44,33 @@ define class DeadlineLedger as
   mut Array<int> histogram = new Array<int>();
 
   constructor(int budget_frames) {
-    self.budget_frames = budget_frames;
+    set self.budget_frames <- budget_frames;
     self.histogram.add(0);
     self.histogram.add(0);
     self.histogram.add(0);
   }
 
   pub fnc record(int frames_done): DeadlineStatus {
-    self.blocks = self.blocks + 1;
+    set self.blocks <- self.blocks + 1;
     let status = DeadlineStatus.Miss;
     let bucket = 1;
     if frames_done >= self.budget_frames do
-      status = DeadlineStatus.OnTime;
-      bucket = 3;
+      set status <- DeadlineStatus.OnTime;
+      set bucket <- 3;
     elif frames_done * 2 >= self.budget_frames do
-      status = DeadlineStatus.Late;
-      bucket = 2;
+      set status <- DeadlineStatus.Late;
+      set bucket <- 2;
     fi
     if status eq DeadlineStatus.OnTime do
-      self.on_time = self.on_time + 1;
+      set self.on_time <- self.on_time + 1;
     elif status eq DeadlineStatus.Late do
-      self.late = self.late + 1;
+      set self.late <- self.late + 1;
     else
-      self.misses = self.misses + 1;
+      set self.misses <- self.misses + 1;
     fi
     let overrun = self.budget_frames - frames_done;
     if overrun > self.worst_overrun do
-      self.worst_overrun = overrun;
+      set self.worst_overrun <- overrun;
     fi
     let idx = bucket - 1;
     self.histogram.set(idx, self.histogram.get(idx) + 1);
@@ -101,9 +101,9 @@ define class AudioCallback as
   mut int blocks_rendered = 0;
 
   constructor(int block_frames, int budget_frames, UnderrunPolicy policy) {
-    self.block_frames = block_frames;
-    self.ledger = new DeadlineLedger(budget_frames);
-    self.policy = policy;
+    set self.block_frames <- block_frames;
+    set self.ledger <- new DeadlineLedger(budget_frames);
+    set self.policy <- policy;
     for (let i = 0; i < block_frames; i++) {
       self.held_block.add(0);
     }
@@ -127,7 +127,7 @@ define class AudioCallback as
     fi
     let frames_done = claimed;
     if frames_done > self.block_frames do
-      frames_done = self.block_frames;
+      set frames_done <- self.block_frames;
     fi
     for (let i = 0; i < frames_done; i++) {
       scratch.set(i, i * 7 % 1000);
@@ -142,9 +142,9 @@ define class AudioCallback as
       for (let i = 0; i < self.block_frames; i++) {
         self.held_block.set(i, scratch.get(i));
       }
-      self.has_held = true;
+      set self.has_held <- true;
     fi
-    self.blocks_rendered = self.blocks_rendered + 1;
+    set self.blocks_rendered <- self.blocks_rendered + 1;
     pool.release(scratch);
     return self.ledger.record(frames_done);
   }

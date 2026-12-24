@@ -31,19 +31,19 @@ end
 fnc sine_sample(int phase): int {
   let p = phase % 4096;
   if p < 0 do
-    p = p + 4096;
+    set p <- p + 4096;
   fi
   let neg = false;
   if p >= 2048 do
-    p = p - 2048;
-    neg = true;
+    set p <- p - 2048;
+    set neg <- true;
   fi
   // ad is the distance from the crest at p == 1024, in 0..1024.
   let ad = 0;
   if p <= 1024 do
-    ad = 1024 - p;
+    set ad <- 1024 - p;
   else
-    ad = p - 1024;
+    set ad <- p - 1024;
   fi
   // Parabolic drop from the crest, 32767 * (ad/1024)^2, split into two
   // divisions so no intermediate exceeds 32767 * 1024.
@@ -68,28 +68,28 @@ define class SineSource implements AudioNode as
   mut int sample_rate = 48000;
 
   constructor(int node_id, int frequency_hz, int amplitude) {
-    self.node_id_val = node_id;
-    self.frequency_hz = frequency_hz;
-    self.amplitude = amplitude;
+    set self.node_id_val <- node_id;
+    set self.frequency_hz <- frequency_hz;
+    set self.amplitude <- amplitude;
   }
 
   pub fnc render(borrow mut Array<int> block, int frame_count, int sample_rate): void {
     // Phase advance per frame = hz * 4096 / sample_rate: integer division
     // plus a carried remainder (Bresenham-style) so the total advance over
     // sample_rate frames is exact and long runs do not drift.
-    self.sample_rate = sample_rate;
+    set self.sample_rate <- sample_rate;
     let step_num = self.frequency_hz * 4096;
     let step = step_num / sample_rate;
     let step_rem = step_num % sample_rate;
     let carry = 0;
     for (let i = 0; i < frame_count; i++) {
       let adv = step;
-      carry = carry + step_rem;
+      set carry <- carry + step_rem;
       if carry >= sample_rate do
-        carry = carry - sample_rate;
-        adv = adv + 1;
+        set carry <- carry - sample_rate;
+        set adv <- adv + 1;
       fi
-      self.phase = (self.phase + adv) % 4096;
+      set self.phase <- (self.phase + adv) % 4096;
       block.set(i, (sine_sample(self.phase) * self.amplitude) / 32767);
     }
   }
@@ -110,8 +110,8 @@ define class GainNode implements AudioNode as
   mut bool muted = false;
 
   constructor(int node_id, int gain_milli) {
-    self.node_id_val = node_id;
-    self.gain_milli = gain_milli;
+    set self.node_id_val <- node_id;
+    set self.gain_milli <- gain_milli;
   }
 
   pub fnc render(borrow mut Array<int> block, int frame_count, int sample_rate): void {
@@ -124,10 +124,10 @@ define class GainNode implements AudioNode as
     for (let i = 0; i < frame_count; i++) {
       let s = (block.get(i) * self.gain_milli) / 1000;
       if s > 32767 do
-        s = 32767;
+        set s <- 32767;
       fi
       if s < -32768 do
-        s = -32768;
+        set s <- -32768;
       fi
       block.set(i, s);
     }
@@ -188,14 +188,14 @@ define class DelayNode implements AudioNode as
   mut int mix_milli = 500;
 
   constructor(int node_id, int capacity, int feedback_milli) {
-    self.node_id_val = node_id;
-    self.capacity = capacity;
-    self.feedback_milli = feedback_milli;
+    set self.node_id_val <- node_id;
+    set self.capacity <- capacity;
+    set self.feedback_milli <- feedback_milli;
     for (let i = 0; i < capacity; i++) {
       self.line.add(0);
     }
-    self.write_index = 0;
-    self.read_index = capacity / 2; // half-rate default read offset
+    set self.write_index <- 0;
+    set self.read_index <- capacity / 2; // half-rate default read offset
   }
 
   pub fnc render(borrow mut Array<int> block, int frame_count, int sample_rate): void {
@@ -205,15 +205,15 @@ define class DelayNode implements AudioNode as
       let mixed = (dry * (1000 - self.mix_milli) + wet * self.mix_milli) / 1000;
       let fed = dry + (wet * self.feedback_milli) / 1000;
       if fed > 32767 do
-        fed = 32767;
+        set fed <- 32767;
       fi
       if fed < -32768 do
-        fed = -32768;
+        set fed <- -32768;
       fi
       self.line.set(self.write_index, fed);
       block.set(i, mixed);
-      self.write_index = (self.write_index + 1) % self.capacity;
-      self.read_index = (self.read_index + 1) % self.capacity;
+      set self.write_index <- (self.write_index + 1) % self.capacity;
+      set self.read_index <- (self.read_index + 1) % self.capacity;
     }
   }
 
@@ -233,20 +233,20 @@ define class MixBus as
   mut int input_count = 0;
 
   constructor(int input_count) {
-    self.input_count = input_count;
+    set self.input_count <- input_count;
   }
 
   pub fnc mix(borrow mut Array<Array<int>> inputs, borrow mut Array<int> out, int frame_count): void {
     for (let f = 0; f < frame_count; f++) {
       let acc = 0;
       for (let c = 0; c < self.input_count; c++) {
-        acc = acc + inputs.get(c).get(f);
+        set acc <- acc + inputs.get(c).get(f);
       }
       if acc > 32767 do
-        acc = 32767;
+        set acc <- 32767;
       fi
       if acc < -32768 do
-        acc = -32768;
+        set acc <- -32768;
       fi
       out.set(f, acc);
     }
@@ -267,7 +267,7 @@ define class BufferPool as
   mut int exhausted_calls = 0;
 
   constructor(int max_blocks, int block_frames) {
-    self.max_blocks = max_blocks;
+    set self.max_blocks <- max_blocks;
     for (let i = 0; i < max_blocks; i++) {
       let slot = new Array<int>();
       for (let f = 0; f < block_frames; f++) {
@@ -275,23 +275,23 @@ define class BufferPool as
       }
       self.slots.add(slot);
     }
-    self.free_top = max_blocks;
+    set self.free_top <- max_blocks;
   }
 
   pub fnc try_acquire(borrow mut Array<int> out): bool {
-    self.acquire_calls = self.acquire_calls + 1;
+    set self.acquire_calls <- self.acquire_calls + 1;
     if self.free_top == 0 do
-      self.exhausted_calls = self.exhausted_calls + 1;
+      set self.exhausted_calls <- self.exhausted_calls + 1;
       return false;
     fi
-    self.free_top = self.free_top - 1;
-    out = self.slots.get(self.free_top);
+    set self.free_top <- self.free_top - 1;
+    set out <- self.slots.get(self.free_top);
     return true;
   }
 
   pub fnc release(borrow mut Array<int> block): void {
     self.slots.set(self.free_top, block);
-    self.free_top = self.free_top + 1;
+    set self.free_top <- self.free_top + 1;
   }
 
   pub fnc in_flight(): int {

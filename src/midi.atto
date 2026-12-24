@@ -31,19 +31,19 @@ define class MidiEvent as
   mut int data2 = 0;
 
   constructor(int tick, int channel, MidiKind kind, int data1, int data2) {
-    self.tick = tick;
-    self.channel = channel;
-    self.kind = kind;
-    self.data1 = data1;
-    self.data2 = data2;
+    set self.tick <- tick;
+    set self.channel <- channel;
+    set self.kind <- kind;
+    set self.data1 <- data1;
+    set self.data2 <- data2;
   }
 
   // Note number is data1 for NoteOn/NoteOff; -1 for messages that carry none.
   pub fnc note_number(): int {
-    if self.kind eq MidiKind.NoteOn then
+    if self.kind eq MidiKind.NoteOn do
       return self.data1;
     fi
-    if self.kind eq MidiKind.NoteOff then
+    if self.kind eq MidiKind.NoteOff do
       return self.data1;
     fi
     return -1;
@@ -55,7 +55,7 @@ define class MidiEvent as
 
   // 7-bit channel messages only; TimingClock and SysEx-ish frames report -1.
   pub fnc channel_of(): int {
-    if self.channel >= 0 && self.channel < 16 then
+    if self.channel >= 0 && self.channel < 16 do
       return self.channel;
     fi
     return -1;
@@ -77,17 +77,17 @@ define class MidiQueue as
   mut int dropped = 0;
 
   constructor(int capacity) {
-    self.capacity = capacity;
+    set self.capacity <- capacity;
   }
 
   pub fnc try_push(MidiEvent e): bool {
     if self.count == self.capacity do
-      self.dropped = self.dropped + 1;
+      set self.dropped <- self.dropped + 1;
       return false;
     fi
     let tail = (self.head + self.count) % self.capacity;
     self.slots.set(tail, e);
-    self.count = self.count + 1;
+    set self.count <- self.count + 1;
     return true;
   }
 
@@ -96,13 +96,13 @@ define class MidiQueue as
     if self.count == 0 do
       return false;
     fi
-    out.tick = self.slots.get(self.head).tick;
-    out.channel = self.slots.get(self.head).channel;
-    out.kind = self.slots.get(self.head).kind;
-    out.data1 = self.slots.get(self.head).data1;
-    out.data2 = self.slots.get(self.head).data2;
-    self.head = (self.head + 1) % self.capacity;
-    self.count = self.count - 1;
+    set out.tick <- self.slots.get(self.head).tick;
+    set out.channel <- self.slots.get(self.head).channel;
+    set out.kind <- self.slots.get(self.head).kind;
+    set out.data1 <- self.slots.get(self.head).data1;
+    set out.data2 <- self.slots.get(self.head).data2;
+    set self.head <- (self.head + 1) % self.capacity;
+    set self.count <- self.count - 1;
     return true;
   }
 
@@ -124,7 +124,7 @@ end
 // pending; intended behavior, not browser-lowered execution.
 define actor MidiNoteFilter as
   receive(ActorMail<MidiEvent> mail): void {
-    if mail.value.is_note() && mail.value.channel_of() == 0 then
+    if mail.value.is_note() && mail.value.channel_of() == 0 do
       emit(mail.value);
     fi
   }
@@ -152,7 +152,7 @@ define supervisor MidiEngine as
     while queue.depth() > 0 do
       if queue.try_pop(ev) do
         filter.send(ev);
-        drained = drained + 1;
+        set drained <- drained + 1;
       fi
     done
     return drained;
