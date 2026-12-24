@@ -1,3 +1,36 @@
-fnc main(): void {
-  stdio.stdout.println("PASS hello");
+// Modernized to AttoLang canonical grammar (atto-spec 2026-12-22) + playground idioms.
+// Target: eventually compile+run; not yet compiler-verified.
+// Offline mixdown: two synthetic tracks summed into one buffer, with a peak
+// check and a deadline-miss counter for frames that overrun their budget.
+define class Mixer as
+  mut Array<int> buffer = [];
+  mut int peak = 0;
+  mut int misses = 0;
+
+  pub fnc mix(int a, int b, int budget): void {
+    let int sample = a + b;
+    if sample > self.peak then self.peak = sample; fi
+    if sample > budget then self.misses = self.misses + 1; fi
+    self.buffer.push(sample);
+    return;
+  }
+end
+
+fnc check(bool ok, string scenario): void {
+  if !ok then trap! scenario; fi
+}
+
+fnc exercise(): void {
+  let Mixer m = new Mixer();
+  for i in 0..8 {
+    m.mix(i, i * 2, 20);
+  }
+  check(m.buffer.size == 8, "all frames rendered");
+  check(m.peak == 21, "peak is last frame 7 + 14");
+  check(m.misses == 1, "only the over-budget frame misses");
+}
+
+pub fnc main(): void {
+  exercise();
+  stdio.println("PASS daw");
 }
