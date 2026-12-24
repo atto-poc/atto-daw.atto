@@ -15,7 +15,7 @@ define class Track as
     if gain < 0 || gain > 400 do
       throw! new Error("gain must be in 0..400");
     fi
-    self.gain = gain;
+    set self.gain <- gain;
     return;
   }
 
@@ -23,7 +23,7 @@ define class Track as
     if pan < -1 || pan > 1 do
       throw! new Error("pan must be -1, 0 or 1");
     fi
-    self.pan = pan;
+    set self.pan <- pan;
     return;
   }
 end
@@ -45,23 +45,23 @@ define class Mixer as
       val int scaled = track.samples.get(i) * track.gain / 100;
       let int left_add = scaled;
       let int right_add = scaled;
-      if track.pan == -1 do right_add = scaled / 2; fi
-      if track.pan == 1 do left_add = scaled / 2; fi
+      if track.pan == -1 do set right_add <- scaled / 2; fi
+      if track.pan == 1 do set left_add <- scaled / 2; fi
       let int new_left = self.left.get(i) + left_add;
       let int new_right = self.right.get(i) + right_add;
       if new_left > self.budget do
-        new_left = self.budget;
-        self.clips = self.clips + 1;
+        set new_left <- self.budget;
+        set self.clips <- self.clips + 1;
       fi
       if new_right > self.budget do
-        new_right = self.budget;
-        self.clips = self.clips + 1;
+        set new_right <- self.budget;
+        set self.clips <- self.clips + 1;
       fi
       self.left.set(i, new_left);
       self.right.set(i, new_right);
-      if new_left > self.peak do self.peak = new_left; fi
-      if new_right > self.peak do self.peak = new_right; fi
-      i = i + 1;
+      if new_left > self.peak do set self.peak <- new_left; fi
+      if new_right > self.peak do set self.peak <- new_right; fi
+      set i <- i + 1;
     done
     return;
   }
