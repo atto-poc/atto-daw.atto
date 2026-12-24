@@ -1,3 +1,111 @@
-fnc main(): void {
-  stdio.stdout.println("PASS hello");
+// DAW offline mixdown: tracks with gain and pan are summed into a stereo
+// buffer, clipped at the int16-style ceiling of 100, with a peak and a
+// clip counter. Pan -1 is left-only, 0 is centred, 1 is right-only.
+define class Track as
+  mut Array<int> samples = [];
+  mut int gain = 100;
+  mut int pan = 0;
+
+  pub fnc add_sample(int sample): void {
+    self.samples.push(sample);
+    return;
+  }
+
+  pub fnc set_gain(int gain): void {
+    if gain < 0 || gain > 400 do
+      throw! new Error("gain must be in 0..400");
+    fi
+    set self.gain <- gain;
+    return;
+  }
+
+  pub fnc set_pan(int pan): void {
+    if pan < -1 || pan > 1 do
+      throw! new Error("pan must be -1, 0 or 1");
+    fi
+    set self.pan <- pan;
+    return;
+  }
+end
+
+define class Mixer as
+  mut Array<int> left = [];
+  mut Array<int> right = [];
+  mut int peak = 0;
+  mut int clips = 0;
+  mut int budget = 100;
+
+  pub fnc mix_track(Track track): void {
+    let int i = 0;
+    while i < track.samples.size do
+      if i >= self.left.size do
+        self.left.push(0);
+        self.right.push(0);
+      fi
+      val int scaled = track.samples.get(i) * track.gain / 100;
+      let int left_add = scaled;
+      let int right_add = scaled;
+      if track.pan == -1 do set right_add <- scaled / 2; fi
+      if track.pan == 1 do set left_add <- scaled / 2; fi
+      let int new_left = self.left.get(i) + left_add;
+      let int new_right = self.right.get(i) + right_add;
+      if new_left > self.budget do
+        set new_left <- self.budget;
+        set self.clips <- self.clips + 1;
+      fi
+      if new_right > self.budget do
+        set new_right <- self.budget;
+        set self.clips <- self.clips + 1;
+      fi
+      self.left.set(i, new_left);
+      self.right.set(i, new_right);
+      if new_left > self.peak do set self.peak <- new_left; fi
+      if new_right > self.peak do set self.peak <- new_right; fi
+      set i <- i + 1;
+    done
+    return;
+  }
+
+  pub fnc length(): int {
+    return self.left.size;
+  }
+end
+
+fnc check(bool ok, string scenario): void {
+  if !ok do throw! new Error(scenario); fi
+}
+
+fnc exercise(): void {
+  let Track lead = new Track();
+  lead.add_sample(10);
+  lead.add_sample(20);
+  lead.add_sample(30);
+  lead.set_gain(100);
+  lead.set_pan(0);
+  let Track harmony = new Track();
+  harmony.add_sample(5);
+  harmony.add_sample(5);
+  harmony.add_sample(5);
+  harmony.set_gain(200);
+  harmony.set_pan(1);
+  let Mixer m = new Mixer();
+  m.mix_track(lead);
+  m.mix_track(harmony);
+  check(m.length() == 3, "all frames rendered");
+  check(m.left.get(0) == 15 && m.left.get(1) == 25 && m.left.get(2) == 35, "left channel sums with pan halving");
+  check(m.right.get(0) == 20 && m.right.get(1) == 30 && m.right.get(2) == 40, "right channel sums with gain");
+  check(m.peak == 40, "peak is the loudest channel sample");
+  check(m.clips == 0, "no clipping below budget");
+  let Track loud = new Track();
+  loud.add_sample(80);
+  loud.set_gain(200);
+  loud.set_pan(0);
+  m.mix_track(loud);
+  check(m.left.get(0) == 100 && m.right.get(0) == 100, "over-budget samples clip at ceiling");
+  check(m.clips == 2, "both channels clipped once");
+}
+
+pub fnc main(): void {
+  exercise();
+  stdio.println("PASS daw");
 }
